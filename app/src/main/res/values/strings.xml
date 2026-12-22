@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">WeType Default English</string>
+    <string name="xposed_description">Defaults 微信输入法 (WeType) to English keyboard while preserving number pads and manual 中/英 switching.</string>
+</resources>

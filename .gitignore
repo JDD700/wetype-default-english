@@ -1,0 +1,19 @@
+# Local SDK & IDE files
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Gradle & build outputs
+.gradle/
+build/
+app/build/
+captures/
+.cxx/
+
+# Signing keys & APKs
+*.jks
+*.keystore
+*.apk
+*.aab
