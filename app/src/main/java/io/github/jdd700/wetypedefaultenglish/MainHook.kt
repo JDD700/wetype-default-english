@@ -9,6 +9,7 @@ import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * LSPosed module that makes 微信输入法 (com.tencent.wetype) default to English input.
@@ -46,45 +47,49 @@ class MainHook : IXposedHookLoadPackage {
 
         private const val FALLBACK_ENGLISH_QWERTY_VALUE = 100
 
-        private val hookedClassLoaders: MutableSet<ClassLoader> =
+        private val lifecycleHooked = AtomicBoolean(false)
+        private val hookedManagerClasses: MutableSet<Class<*>> =
             Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.packageName != TARGET_PACKAGE) return
 
-        // Hook Application.attach(Context) & Application.onCreate() to catch the post-Tinker
-        // DelegateLastClassLoader after RFix/Tinker finishes loading tinker_classN.apk.
-        val attachHook = object : XC_MethodHook() {
-            override fun afterHookedMethod(param: MethodHookParam) {
-                val app = param.thisObject as? Application ?: return
-                val cl = app.classLoader ?: return
-                installHooksIfNeeded(cl, lpparam.processName, "Application.attach")
+        // Hook Application.attach(Context) & Application.onCreate() once per process to catch
+        // the post-Tinker DelegateLastClassLoader (or in-place DexPathList patch) after
+        // RFix/Tinker finishes loading tinker_classN.apk.
+        if (lifecycleHooked.compareAndSet(false, true)) {
+            val attachHook = object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val app = param.thisObject as? Application ?: return
+                    val cl = app.classLoader ?: return
+                    installHooksIfNeeded(cl, lpparam.processName, "Application.attach")
+                }
             }
-        }
 
-        val onCreateHook = object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                val app = param.thisObject as? Application ?: return
-                val cl = app.classLoader ?: return
-                installHooksIfNeeded(cl, lpparam.processName, "Application.onCreate")
+            val onCreateHook = object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val app = param.thisObject as? Application ?: return
+                    val cl = app.classLoader ?: return
+                    installHooksIfNeeded(cl, lpparam.processName, "Application.onCreate")
+                }
             }
-        }
 
-        try {
-            XposedHelpers.findAndHookMethod(
-                Application::class.java,
-                "attach",
-                Context::class.java,
-                attachHook
-            )
-            XposedHelpers.findAndHookMethod(
-                Application::class.java,
-                "onCreate",
-                onCreateHook
-            )
-        } catch (t: Throwable) {
-            XposedBridge.log("$TAG Failed to hook Application lifecycle: $t")
+            try {
+                XposedHelpers.findAndHookMethod(
+                    Application::class.java,
+                    "attach",
+                    Context::class.java,
+                    attachHook
+                )
+                XposedHelpers.findAndHookMethod(
+                    Application::class.java,
+                    "onCreate",
+                    onCreateHook
+                )
+            } catch (t: Throwable) {
+                XposedBridge.log("$TAG Failed to hook Application lifecycle: $t")
+            }
         }
 
         // Also hook initial ClassLoader in case Tinker patch is not active.
@@ -92,17 +97,14 @@ class MainHook : IXposedHookLoadPackage {
     }
 
     private fun installHooksIfNeeded(classLoader: ClassLoader, processName: String, stage: String) {
-        if (!hookedClassLoaders.add(classLoader)) return
-
         val managerClass = XposedHelpers.findClassIfExists(CLASS_KEYBOARD_MANAGER, classLoader)
             ?: return
 
-        // Avoid double-hooking the exact same Class<?> object delegated from a parent ClassLoader.
-        val definingLoader = managerClass.classLoader
-        if (definingLoader != null && definingLoader != classLoader && !hookedClassLoaders.add(definingLoader)) {
-            return
-        }
+        // Track the actual resolved Class<?> object rather than the ClassLoader upfront so we
+        // neither miss in-place DexPathList patches nor double-hook a parent-delegated class.
+        if (!hookedManagerClasses.add(managerClass)) return
 
+        val definingLoader = managerClass.classLoader
         val englishKeyboardValue = resolveEnglishKeyboardValue(classLoader)
         XposedBridge.log(
             "$TAG Installing hooks (stage=$stage, process=$processName, cl=${classLoader.javaClass.simpleName}, defCl=${definingLoader?.javaClass?.simpleName}, englishValue=$englishKeyboardValue)"
